@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>光栅衍射虚拟仿真 | 条纹图 + 光强分布图 + 实时调控</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Microsoft YaHei', 'Segoe UI', 'PingFang SC', Roboto, sans-serif;
+            background: #050b1a;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+        /* 顶部：3D 条纹图区域 */
+        #scene-container {
+            flex: 3;
+            position: relative;
+            background: #050b1a;
+            min-height: 0;
+        }
+        /* 中间：光强分布图区域 */
+        .plot-container {
+            flex: 1;
+            background: rgba(0, 0, 0, 0.65);
+            backdrop-filter: blur(4px);
+            border-top: 1px solid rgba(255,255,255,0.2);
+            border-bottom: 1px solid rgba(255,255,255,0.2);
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 150px;
+        }
+        #intensityCanvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+            background: rgba(0, 0, 0, 0.5);
+        }
+        /* 底部：控制面板 */
+        .controls-panel {
+            background: rgba(30, 30, 40, 0.95);
+            backdrop-filter: blur(10px);
+            padding: 12px 20px;
+            color: white;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 16px;
+            justify-content: space-between;
+            align-items: center;
+            border-top: 1px solid rgba(255,255,255,0.2);
+            font-size: 13px;
+            z-index: 10;
+        }
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-width: 100px;
+            flex: 1;
+        }
+        .control-group label {
+            font-size: 11px;
+            letter-spacing: 1px;
+            opacity: 0.8;
+        }
+        .control-group .value-display {
+            font-size: 14px;
+            font-weight: bold;
+            color: #ffaa44;
+        }
+        input[type="range"] {
+            width: 100%;
+            cursor: pointer;
+            background: #3a3a4a;
+            height: 3px;
+            border-radius: 3px;
+            -webkit-appearance: none;
+        }
+        input[type="range"]:focus {
+            outline: none;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 14px;
+            height: 14px;
+            border-radius: 50%;
+            background: #ffaa44;
+            cursor: pointer;
+        }
+        .formula {
+            font-family: monospace;
+            font-size: 11px;
+            color: #ffaa88;
+            background: rgba(0,0,0,0.5);
+            padding: 4px 10px;
+            border-radius: 20px;
+            white-space: nowrap;
+        }
+        .qr-container {
+            background: white;
+            padding: 8px;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+            cursor: pointer;
+            transition: transform 0.2s;
+            margin-left: auto;
+        }
+        .qr-container:hover {
+            transform: scale(1.05);
+        }
+        /* 二维码图片尺寸调整为 150x150 */
+        .qr-container img {
+            width: 150px;
+            height: 150px;
+            display: block;
+        }
+        .plot-label {
+            position: absolute;
+            bottom: 4px;
+            left: 8px;
+            color: #ccc;
+            font-size: 9px;
+            background: rgba(0,0,0,0.5);
+            padding: 2px 6px;
+            border-radius: 4px;
+            pointer-events: none;
+            z-index: 2;
+        }
+        .plot-label-right {
+            position: absolute;
+            bottom: 4px;
+            right: 8px;
+            color: #ccc;
+            font-size: 9px;
+            background: rgba(0,0,0,0.5);
+            padding: 2px 6px;
+            border-radius: 4px;
+            pointer-events: none;
+            z-index: 2;
+        }
+        @media (max-width: 700px) {
+            .controls-panel { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+            .control-group { min-width: 80px; }
+            .formula { font-size: 9px; }
+            /* 手机端二维码适当缩小，避免过大 */
+            .qr-container img {
+                width: 80px;
+                height: 80px;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- 3D 条纹图容器 -->
+    <div id="scene-container"></div>
+
+    <!-- 光强分布图容器 -->
+    <div class="plot-container">
+        <canvas id="intensityCanvas" width="800" height="150" style="width:100%; height:100%;"></canvas>
+        <div class="plot-label">衍射角 θ (度) →</div>
+        <div class="plot-label-right">相对光强 I/I_max</div>
+    </div>
+
+    <!-- 控制面板（顺序：缝数 → 光栅常数 → 波长 → 级次） -->
+    <div class="controls-panel">
+        <div class="control-group">
+            <label>🔢 缝数 N</label>
+            <input type="range" id="slitNumber" min="2" max="20" step="1" value="5">
+            <div class="value-display" id="nValue">N = 5</div>
+        </div>
+        <div class="control-group">
+            <label>🔬 光栅常数 d (μm)</label>
+            <input type="range" id="gratingConst" min="0.5" max="5.0" step="0.01" value="1.5">
+            <div class="value-display" id="dValue">1.50 μm</div>
+        </div>
+        <div class="control-group">
+            <label>🌈 入射波长 λ (nm)</label>
+            <input type="range" id="wavelength" min="380" max="780" step="1" value="550">
+            <div class="value-display" id="lambdaValue">550 nm (绿)</div>
+        </div>
+        <div class="control-group">
+            <label>🎛️ 显示级次</label>
+            <input type="range" id="maxOrder" min="1" max="5" step="1" value="3">
+            <div class="value-display" id="orderValue">±3 级</div>
+        </div>
+        <div class="formula" id="formulaDisplay">d·sinθ = m·λ | 亮度 ∝ N²</div>
+        <div class="qr-container" id="qrCodeContainer">
+            <div id="qrcode"></div>
+        </div>
+    </div>
+
+    <!-- 引入 Three.js 和相关模块 -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.128.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.128.0/examples/jsm/"
+            }
+        }
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+        // --- 获取容器并设置 Three.js 渲染器 (适应容器大小)---
+        const container = document.getElementById('scene-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x050b1a);
+        scene.fog = new THREE.FogExp2(0x050b1a, 0.008);
+
+        // 相机：根据容器宽高比动态调整
+        const camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 0.1, 1000);
+        camera.position.set(0, 2.5, 10);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(container.clientWidth, container.clientHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+
+        const labelRenderer = new CSS2DRenderer();
+        labelRenderer.setSize(container.clientWidth, container.clientHeight);
+        labelRenderer.domElement.style.position = 'absolute';
+        labelRenderer.domElement.style.top = '0px';
+        labelRenderer.domElement.style.left = '0px';
+        labelRenderer.domElement.style.pointerEvents = 'none';
+        container.appendChild(labelRenderer.domElement);
+
+        // 交互控件
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.zoomSpeed = 1.0;
+        controls.rotateSpeed = 1.0;
+        controls.enableZoom = true;
+        controls.enablePan = true;
+        controls.target.set(0, 0, 0);
+
+        // 辅助元素
+        const gridHelper = new THREE.GridHelper(12, 20, 0x88aaff, 0x335588);
+        gridHelper.position.y = -1.8;
+        gridHelper.material.transparent = true;
+        gridHelper.material.opacity = 0.3;
+        scene.add(gridHelper);
+        
+        const axesHelper = new THREE.AxesHelper(4);
+        axesHelper.material.transparent = true;
+        axesHelper.material.opacity = 0.1;
+        scene.add(axesHelper);
+        
+        const ambientLight = new THREE.AmbientLight(0x222222);
+        scene.add(ambientLight);
+        const backLight = new THREE.PointLight(0x4466cc, 0.5);
+        backLight.position.set(2, 2, 4);
+        scene.add(backLight);
+        
+        // 接收屏平面 (半透明)
+        const screenPlaneGeo = new THREE.PlaneGeometry(5.0, 3.2);
+        const screenMaterial = new THREE.MeshPhongMaterial({
+            color: 0x2a4a7a,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.12,
+            emissive: 0x001133
+        });
+        const screenPlane = new THREE.Mesh(screenPlaneGeo, screenMaterial);
+        screenPlane.position.set(0, 0, 2.2);
+        scene.add(screenPlane);
+        
+        // 存储动态条纹和标签
+        let currentObjects = [];
+        let currentLabels = [];
+        
+        // --- 工具函数 ---
+        function wavelengthToRGB(wavelength) {
+            let r, g, b;
+            if (wavelength >= 380 && wavelength < 440) {
+                r = (wavelength - 380) / (440 - 380);
+                g = 0;
+                b = 1;
+            } else if (wavelength >= 440 && wavelength < 490) {
+                r = 0;
+                g = (wavelength - 440) / (490 - 440);
+                b = 1;
+            } else if (wavelength >= 490 && wavelength < 510) {
+                r = 0;
+                g = 1;
+                b = 1 - (wavelength - 490) / (510 - 490);
+            } else if (wavelength >= 510 && wavelength < 580) {
+                r = (wavelength - 510) / (580 - 510);
+                g = 1;
+                b = 0;
+            } else if (wavelength >= 580 && wavelength < 645) {
+                r = 1;
+                g = 1 - (wavelength - 580) / (645 - 580);
+                b = 0;
+            } else if (wavelength >= 645 && wavelength <= 780) {
+                r = 1;
+                g = 0;
+                b = 0;
+            } else {
+                r = 1; g = 1; b = 1;
+            }
+            let factor = 1.0;
+            if (wavelength < 420) factor = 0.4 + 0.6 * (wavelength - 380) / 40;
+            if (wavelength > 700) factor = 0.4 + 0.6 * (780 - wavelength) / 80;
+            return new THREE.Color(r * factor, g * factor, b * factor);
+        }
+        
+        function createStripe(position, color, intensity, width, height, depth = 0.05, isMain = true) {
+            const geometry = new THREE.BoxGeometry(width, height, depth);
+            const material = new THREE.MeshStandardMaterial({
+                color: color,
+                emissive: color,
+                emissiveIntensity: intensity * (isMain ? 0.7 : 0.2),
+                roughness: 0.2,
+                metalness: 0.1,
+                transparent: true,
+                opacity: Math.min(0.95, 0.3 + intensity * 0.7)
+            });
+            const stripe = new THREE.Mesh(geometry, material);
+            stripe.position.copy(position);
+            return stripe;
+        }
+        
+        function createLabel(text, position, colorStyle = '#ffdd99') {
+            const div = document.createElement('div');
+            div.textContent = text;
+            div.style.color = colorStyle;
+            div.style.fontSize = '11px';
+            div.style.fontWeight = 'bold';
+            div.style.textShadow = '1px 1px 0px #000';
+            div.style.backgroundColor = 'rgba(20,20,40,0.7)';
+            div.style.padding = '2px 6px';
+            div.style.borderRadius = '16px';
+            div.style.border = '1px solid #ffaa66';
+            div.style.fontFamily = 'monospace';
+            div.style.backdropFilter = 'blur(4px)';
+            div.style.whiteSpace = 'nowrap';
+            const label = new CSS2DObject(div);
+            label.position.copy(position);
+            return label;
+        }
+        
+        function getColorName(nm) {
+            if (nm < 450) return '紫';
+            if (nm < 495) return '蓝';
+            if (nm < 570) return '绿';
+            if (nm < 590) return '黄';
+            if (nm < 620) return '橙';
+            return '红';
+        }
+        
+        // 多缝干涉强度
+        function multiSlitIntensity(phi, N) {
+            if (Math.abs(Math.sin(phi/2)) < 1e-8) return N*N;
+            return Math.pow(Math.sin(N*phi/2) / Math.sin(phi/2), 2);
+        }
+        
+        // --- 光强分布图绘制 (I vs θ)---
+        function drawIntensityPlot(d_um, lambda_nm, N, maxOrder) {
+            const canvas = document.getElementById('intensityCanvas');
+            const ctx = canvas.getContext('2d');
+            const width = canvas.clientWidth;
+            const height = canvas.clientHeight;
+            canvas.width = width;
+            canvas.height = height;
+            
+            const d_micron = d_um;
+            const lambda_micron = lambda_nm / 1000.0;
+            
+            let maxThetaDeg = 50;
+            for (let m = maxOrder; m >= 1; m--) {
+                let sinTheta = (m * lambda_micron) / d_micron;
+                if (sinTheta < 1) {
+                    let theta = Math.asin(sinTheta) * 180 / Math.PI;
+                    if (theta + 10 > maxThetaDeg) maxThetaDeg = Math.min(85, theta + 10);
+                    break;
+                }
+            }
+            const thetaMinDeg = -maxThetaDeg;
+            const thetaMaxDeg = maxThetaDeg;
+            
+            const Npoints = 500;
+            const anglesDeg = [];
+            const intensities = [];
+            for (let i = 0; i <= Npoints; i++) {
+                let thetaDeg = thetaMinDeg + (thetaMaxDeg - thetaMinDeg) * i / Npoints;
+                let thetaRad = thetaDeg * Math.PI / 180;
+                let sinTheta = Math.sin(thetaRad);
+                let phi = 2 * Math.PI * d_micron * sinTheta / lambda_micron;
+                let I = multiSlitIntensity(phi, N);
+                anglesDeg.push(thetaDeg);
+                intensities.push(I);
+            }
+            const Imax = N * N;
+            const normIntensities = intensities.map(I => I / Imax);
+            
+            ctx.clearRect(0, 0, width, height);
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+            ctx.fillRect(0, 0, width, height);
+            
+            ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+            ctx.lineWidth = 0.5;
+            for (let i = 0; i <= 5; i++) {
+                let y = height - (i / 5) * height;
+                ctx.beginPath();
+                ctx.moveTo(0, y);
+                ctx.lineTo(width, y);
+                ctx.stroke();
+                ctx.fillStyle = 'rgba(255,255,255,0.5)';
+                ctx.font = '8px monospace';
+                ctx.fillText((i/5).toFixed(1), 2, y-2);
+            }
+            
+            let mainAnglesDeg = [0];
+            for (let m = 1; m <= maxOrder; m++) {
+                let sinTheta = (m * lambda_micron) / d_micron;
+                if (Math.abs(sinTheta) < 1) {
+                    let theta = Math.asin(sinTheta) * 180 / Math.PI;
+                    mainAnglesDeg.push(theta);
+                    mainAnglesDeg.push(-theta);
+                }
+            }
+            mainAnglesDeg.sort((a,b)=>a-b);
+            for (let ang of mainAnglesDeg) {
+                let x = (ang - thetaMinDeg) / (thetaMaxDeg - thetaMinDeg) * width;
+                if (x >= 0 && x <= width) {
+                    ctx.beginPath();
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, height);
+                    ctx.strokeStyle = 'rgba(255,200,100,0.5)';
+                    ctx.stroke();
+                    ctx.fillStyle = '#ffaa66';
+                    ctx.fillText(ang.toFixed(1)+'°', x+2, 12);
+                }
+            }
+            
+            ctx.beginPath();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#ffaa66';
+            let first = true;
+            for (let i = 0; i <= Npoints; i++) {
+                let x = (anglesDeg[i] - thetaMinDeg) / (thetaMaxDeg - thetaMinDeg) * width;
+                let y = height - normIntensities[i] * height;
+                if (first) {
+                    ctx.moveTo(x, y);
+                    first = false;
+                } else {
+                    ctx.lineTo(x, y);
+                }
+            }
+            ctx.stroke();
+            
+            ctx.lineTo(width, height);
+            ctx.lineTo(0, height);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(255,170,68,0.15)';
+            ctx.fill();
+            
+            ctx.fillStyle = '#ccc';
+            ctx.font = '9px monospace';
+            ctx.fillText('衍射角 θ (度)', width/2 - 40, height-4);
+            ctx.save();
+            ctx.translate(14, height/2);
+            ctx.rotate(-Math.PI/2);
+            ctx.fillText('相对光强', -20, 0);
+            ctx.restore();
+        }
+        
+        // --- 更新 3D 条纹 ---
+        function update3DStripes() {
+            const d_um = parseFloat(document.getElementById('gratingConst').value);
+            const lambda_nm = parseFloat(document.getElementById('wavelength').value);
+            const maxOrder = parseInt(document.getElementById('maxOrder').value);
+            const N = parseInt(document.getElementById('slitNumber').value);
+            
+            document.getElementById('dValue').innerHTML = d_um.toFixed(2) + ' μm';
+            document.getElementById('lambdaValue').innerHTML = `${lambda_nm} nm (${getColorName(lambda_nm)})`;
+            document.getElementById('orderValue').innerHTML = `±${maxOrder} 级`;
+            document.getElementById('nValue').innerHTML = `N = ${N}`;
+            document.getElementById('formulaDisplay').innerHTML = `d·sinθ = m·λ | 主极大亮度 ∝ N² = ${N*N}`;
+            
+            const d_micron = d_um;
+            const lambda_micron = lambda_nm / 1000.0;
+            const L = 2.2;
+            const baseColor = wavelengthToRGB(lambda_nm);
+            
+            currentObjects.forEach(obj => scene.remove(obj));
+            currentLabels.forEach(lbl => scene.remove(lbl));
+            currentObjects = [];
+            currentLabels = [];
+            
+            function thetaToX(theta) {
+                return L * Math.tan(theta);
+            }
+            
+            let mainStripes = [{ x: 0, order: 0 }];
+            for (let m = 1; m <= maxOrder; m++) {
+                let sinTheta = (m * lambda_micron) / d_micron;
+                if (Math.abs(sinTheta) >= 1.0) continue;
+                let theta = Math.asin(sinTheta);
+                let x = thetaToX(theta);
+                mainStripes.push({ x: x, order: m });
+                mainStripes.push({ x: -x, order: -m });
+            }
+            
+            const maxWidth = 0.28;
+            const minWidth = 0.07;
+            const mainWidth = Math.max(minWidth, maxWidth * (1 - (N-2)/18 * 0.7));
+            const mainHeight = 0.6 * (0.8 + 0.4 * (1 - (N-2)/18));
+            let intensityFactorMain = Math.min(1.2, N*N / 25.0);
+            const enhancedColor = baseColor.clone().multiplyScalar(0.7 + intensityFactorMain * 0.5);
+            
+            for (let s of mainStripes) {
+                let x = s.x;
+                if (Math.abs(x) > 2.8) continue;
+                let pos = new THREE.Vector3(x, 0, L);
+                let stripe = createStripe(pos, enhancedColor, intensityFactorMain, mainWidth, mainHeight, 0.06, true);
+                scene.add(stripe);
+                currentObjects.push(stripe);
+                let labelText = (s.order === 0) ? "0级" : `${s.order>0?'+':''}${s.order}级`;
+                let labelPos = pos.clone().add(new THREE.Vector3(0, -0.42, 0));
+                let label = createLabel(labelText, labelPos, '#ffaa66');
+                scene.add(label);
+                currentLabels.push(label);
+            }
+            
+            // 次极大弱化
+            let mainX = mainStripes.map(s => s.x).sort((a,b)=>a-b);
+            for (let i = 0; i < mainX.length - 1; i++) {
+                let x1 = mainX[i];
+                let x2 = mainX[i+1];
+                if (Math.abs(x2 - x1) < 0.05) continue;
+                let steps = 30;
+                let maxIntensity = 0;
+                let maxX = (x1 + x2) / 2;
+                for (let k = 1; k < steps; k++) {
+                    let t = k / steps;
+                    let x = x1 * (1-t) + x2 * t;
+                    let theta = Math.atan2(x, L);
+                    let sinTheta = Math.sin(theta);
+                    let phi = 2 * Math.PI * d_micron * sinTheta / lambda_micron;
+                    let rawIntensity = multiSlitIntensity(phi, N);
+                    if (rawIntensity > maxIntensity && rawIntensity < N*N * 0.95) {
+                        maxIntensity = rawIntensity;
+                        maxX = x;
+                    }
+                }
+                if (maxIntensity > 0.05 * N*N && maxIntensity < N*N * 0.9) {
+                    let relIntensity = maxIntensity / (N*N);
+                    let subWidth = 0.05;
+                    let subHeight = 0.22;
+                    let subIntensity = 0.15 + relIntensity * 0.2;
+                    let subColor = baseColor.clone().multiplyScalar(0.5);
+                    let pos = new THREE.Vector3(maxX, 0, L);
+                    let subStripe = createStripe(pos, subColor, subIntensity, subWidth, subHeight, 0.03, false);
+                    scene.add(subStripe);
+                    currentObjects.push(subStripe);
+                }
+            }
+            
+            let infoDiv = document.createElement('div');
+            infoDiv.textContent = `主极大宽度: ${mainWidth.toFixed(2)}  | 亮度因子: ${intensityFactorMain.toFixed(2)}`;
+            infoDiv.style.color = '#aaa';
+            infoDiv.style.fontSize = '9px';
+            infoDiv.style.backgroundColor = 'rgba(0,0,0,0.5)';
+            infoDiv.style.padding = '2px 6px';
+            infoDiv.style.borderRadius = '12px';
+            const infoLabel = new CSS2DObject(infoDiv);
+            infoLabel.position.set(0, 1.3, L);
+            scene.add(infoLabel);
+            currentLabels.push(infoLabel);
+        }
+        
+        function refreshAll() {
+            const d_um = parseFloat(document.getElementById('gratingConst').value);
+            const lambda_nm = parseFloat(document.getElementById('wavelength').value);
+            const maxOrder = parseInt(document.getElementById('maxOrder').value);
+            const N = parseInt(document.getElementById('slitNumber').value);
+            update3DStripes();
+            drawIntensityPlot(d_um, lambda_nm, N, maxOrder);
+        }
+        
+        // 绑定事件
+        document.getElementById('slitNumber').addEventListener('input', refreshAll);
+        document.getElementById('gratingConst').addEventListener('input', refreshAll);
+        document.getElementById('wavelength').addEventListener('input', refreshAll);
+        document.getElementById('maxOrder').addEventListener('input', refreshAll);
+        
+        // 生成二维码（尺寸 150x150）
+        const qrDiv = document.getElementById('qrcode');
+        qrDiv.innerHTML = "";
+        new QRCode(qrDiv, {
+            text: window.location.href,
+            width: 150,
+            height: 150,
+            colorDark: "#000000",
+            colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.H
+        });
+        
+        // 粒子特效
+        const particleCount = 500;
+        const particlesGeometry = new THREE.BufferGeometry();
+        const particlePositions = new Float32Array(particleCount * 3);
+        for (let i = 0; i < particleCount; i++) {
+            particlePositions[i*3] = (Math.random() - 0.5) * 12;
+            particlePositions[i*3+1] = (Math.random() - 0.5) * 5;
+            particlePositions[i*3+2] = (Math.random() - 0.5) * 8 + 2;
+        }
+        particlesGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+        const particleMaterial = new THREE.PointsMaterial({ color: 0x88aaff, size: 0.04, transparent: true, opacity: 0.4 });
+        const particleSystem = new THREE.Points(particlesGeometry, particleMaterial);
+        scene.add(particleSystem);
+        
+        let time = 0;
+        function animate() {
+            requestAnimationFrame(animate);
+            time += 0.016;
+            particleSystem.rotation.y = time * 0.05;
+            particleSystem.rotation.x = Math.sin(time * 0.1) * 0.1;
+            if (screenPlane.material) {
+                const pulse = 0.1 + Math.sin(time * 1.2) * 0.05;
+                screenPlane.material.opacity = pulse;
+            }
+            controls.update();
+            
+            const width = container.clientWidth;
+            const height = container.clientHeight;
+            if (renderer.domElement.width !== width || renderer.domElement.height !== height) {
+                renderer.setSize(width, height);
+                labelRenderer.setSize(width, height);
+                camera.aspect = width / height;
+                camera.updateProjectionMatrix();
+            }
+            
+            renderer.render(scene, camera);
+            labelRenderer.render(scene, camera);
+        }
+        animate();
+        
+        window.addEventListener('resize', () => {
+            const d_um = parseFloat(document.getElementById('gratingConst').value);
+            const lambda_nm = parseFloat(document.getElementById('wavelength').value);
+            const N = parseInt(document.getElementById('slitNumber').value);
+            const maxOrder = parseInt(document.getElementById('maxOrder').value);
+            drawIntensityPlot(d_um, lambda_nm, N, maxOrder);
+        });
+        
+        refreshAll();
+        console.log('二维码尺寸已调整为150x150');
+    </script>
+</body>
+</html>
